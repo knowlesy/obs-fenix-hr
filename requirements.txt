@@ -1,0 +1,7 @@
+# Garmin HR Monitor for OBS - Dependencies
+
+# BLE (Bluetooth Low Energy) communication
+bleak>=0.21.0
+
+# ANT+ communication library (optional, for ANT+ version)
+# openant>=1.2.0
