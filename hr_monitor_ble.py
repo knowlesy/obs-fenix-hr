@@ -35,6 +35,7 @@ HR_TEXT_FILE = OUTPUT_DIR / "heart_rate.txt"
 HR_JSON_FILE = OUTPUT_DIR / "heart_rate.json"
 WEB_PORT = 8765
 HR_HISTORY_SECONDS = 60  # Keep 60 seconds of history
+HR_STALE_SECONDS = 10  # Blank the reading after this long without a new one
 
 # Global state
 current_hr = 0
@@ -65,7 +66,7 @@ def update_output_files():
     OUTPUT_DIR.mkdir(exist_ok=True)
     
     # Write plain text file (for OBS Text source)
-    HR_TEXT_FILE.write_text(f"{current_hr}")
+    HR_TEXT_FILE.write_text(f"{current_hr}" if current_hr else "--")
     
     # Write JSON file (for advanced usage)
     data = {
@@ -75,6 +76,14 @@ def update_output_files():
         "device": connected_device
     }
     HR_JSON_FILE.write_text(json.dumps(data, indent=2))
+
+
+def clear_heart_rate():
+    """Blank the reading so an old number is never shown as live."""
+    global current_hr
+    if current_hr:
+        current_hr = 0
+        update_output_files()
 
 
 def hr_notification_handler(sender, data: bytearray):
@@ -142,9 +151,13 @@ async def connect_and_monitor(device: BLEDevice):
         try:
             while client.is_connected:
                 await asyncio.sleep(1)
+                if current_hr and (datetime.now() - last_update).total_seconds() > HR_STALE_SECONDS:
+                    print("⚠️  No heart rate from the watch, blanking the display")
+                    clear_heart_rate()
         except asyncio.CancelledError:
             pass
         finally:
+            clear_heart_rate()
             try:
                 await client.stop_notify(HR_MEASUREMENT_UUID)
             except:
@@ -223,7 +236,7 @@ class OBSWebHandler(SimpleHTTPRequestHandler):
             
             now = time.time()
             data = {
-                "history": [{"t": t - now, "hr": h} for t, h in hr_history],  # relative time (negative seconds ago)
+                "history": [{"t": t - now, "hr": h} for t, h in hr_history if now - t <= HR_HISTORY_SECONDS],  # relative time (negative seconds ago)
                 "current": current_hr,
                 "timestamp": last_update.isoformat() if last_update else None
             }
@@ -389,6 +402,8 @@ def get_overlay_html():
             ctx.clearRect(0, 0, width, height);
             
             if (hrHistory.length < 2) {
+                document.getElementById('maxLabel').textContent = '--';
+                document.getElementById('minLabel').textContent = '--';
                 ctx.fillStyle = 'rgba(255, 255, 255, 0.3)';
                 ctx.font = '11px sans-serif';
                 ctx.textAlign = 'center';
@@ -464,6 +479,13 @@ def get_overlay_html():
             }
         }
         
+        function showNoSignal() {
+            const hrElement = document.getElementById('hrValue');
+            hrElement.textContent = '--';
+            hrElement.className = 'hr-value no-signal';
+            document.querySelector('.heart-icon').style.animationDuration = '';
+        }
+        
         function updateHeartRate() {
             fetch('/hr/history')
                 .then(response => response.json())
@@ -478,14 +500,18 @@ def get_overlay_html():
                         const heartIcon = document.querySelector('.heart-icon');
                         heartIcon.style.animationDuration = (60 / hr) + 's';
                     } else {
-                        hrElement.textContent = '--';
-                        hrElement.className = 'hr-value no-signal';
+                        showNoSignal();
                     }
                     
                     hrHistory = data.history || [];
                     drawChart();
                 })
-                .catch(err => console.error('Error:', err));
+                .catch(err => {
+                    console.error('Error:', err);
+                    showNoSignal();
+                    hrHistory = [];
+                    drawChart();
+                });
         }
         
         drawChart();
